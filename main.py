@@ -21,7 +21,6 @@ def get_bulletproof_model():
         models_response = client.models.list()
         available_models = [m.id for m in models_response.data]
         
-        # Danh sách 4 "chàng lính ngự lâm" mà bạn đã test thành công
         proven_models = [
             "qwen/qwen3.8-27b",
             "openai/gpt-oss-120b",
@@ -29,12 +28,10 @@ def get_bulletproof_model():
             "allam-2-7b"
         ]
         
-        # Lọc xem trong 4 anh này, anh nào đang online thì bốc ra xài ngay
         for model in proven_models:
             if model in available_models:
                 return model
                 
-        # Nếu cả 4 đều lặn mất tăm (rất khó xảy ra), lấy đại mô hình đầu tiên không bắt accept terms
         for m in available_models:
             if "guard" not in m.lower() and "orpheus" not in m.lower():
                 return m
@@ -42,13 +39,11 @@ def get_bulletproof_model():
         return proven_models[0]
     except Exception as e:
         print(f"Lỗi danh sách model: {e}")
-        # Lỗi mạng cục bộ thì nhắm mắt trả về model mạnh nhất trong 4 anh
         return "openai/gpt-oss-120b" 
 
 @app.post("/api/ai/check-spoiler")
 async def check_spoiler(request: ReviewRequest):
     try:
-        # Lấy "bộ não" tốt nhất hiện có
         active_model = get_bulletproof_model()
         if not active_model:
             raise ValueError("Groq hiện đang sập toàn bộ hệ thống model.")
@@ -76,10 +71,9 @@ async def check_spoiler(request: ReviewRequest):
         print(f"Lỗi AI: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Lỗi AI: {str(e)}")
 
-# Định nghĩa dữ liệu Node.js sẽ gửi sang
 class ChatRequest(BaseModel):
     question: str
-    context_data: str # Đây là dữ liệu thật từ DB do Node.js mớm cho AI
+    context_data: str
 
 @app.post("/api/ai/chat")
 async def chat_cskh(request: ChatRequest):
@@ -116,4 +110,4 @@ async def chat_cskh(request: ChatRequest):
 
 @app.get("/")
 def read_root():
-    return {"message": "🚀 AI Microservice (Chống đạn) đang hoạt động!"}
+    return {"message": "AI Microservice đang hoạt động!"}
