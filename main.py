@@ -1,113 +1,237 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from pydantic import BaseModel
-from groq import Groq
 import os
+import re
+import json
+import asyncio
+import urllib.request
+import urllib.error
 from dotenv import load_dotenv
 
 load_dotenv()
-app = FastAPI(title="AI Microservice - Đặt Vé Phim")
+app = FastAPI(title="AI Microservice - CINEVIE Cinema")
 
-try:
-    client = Groq(api_key=os.getenv("GROQ_API_KEY"))
-except Exception as e:
-    print(f"Lỗi khởi tạo API Key: {e}")
+# Danh sách 4 model Groq ưu tiên theo thứ tự
+PROVEN_GROQ_MODELS = [
+    "qwen/qwen3.8-27b",
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+    "allam-2-7b"
+]
+
+CINEMA_KNOWLEDGE_BASE = """
+=== THÔNG TIN HỆ THỐNG RẠP CHIẾU PHIM CINEVIE ===
+1. Địa chỉ & Liên hệ:
+- Địa chỉ: Khu II, Đường 3/2, Phường Xuân Khánh, Quận Ninh Kiều, TP. Cần Thơ (Đại học Cần Thơ).
+- Giờ mở cửa: 08:00 sáng đến 23:00 đêm tất cả các ngày trong tuần (kể cả Lễ, Tết).
+- Hotline CSKH: 1900 6868 | Hỗ trợ vé online: 0292 3832 663.
+- Email hỗ trợ: cinemavnam@gmail.com | support@cinevie.vn.
+
+2. Bảng Giá Vé & Phụ Thu Ghế:
+- Ghế Thường (Standard): Tính theo giá gốc của suất chiếu (thường từ 75.000đ - 100.000đ tùy phim và khung giờ).
+- Ghế VIP: Phụ thu +15.000đ / ghế.
+- Ghế Đôi (Couple): Phụ thu +30.000đ / ghế.
+
+3. Chính Sách Điểm Thưởng CINEVIE Rewards:
+- Áp dụng cho khách hàng đặt vé online qua VietQR trên website.
+- Quy tắc tích điểm: Mỗi 100đ thực trả cho vé xem phim đổi được 1 điểm thưởng.
+- Quy tắc sử dụng điểm: 1 điểm = 1đ giảm trực tiếp vào hóa đơn đặt vé lần sau (giảm tối đa 30% tổng giá trị hóa đơn).
+- Đặc quyền sinh nhật: Thành viên có sinh nhật trong tháng được tặng 1 Vé Xem Phim 2D Miễn Phí và 1 Combo Bắp Nước khi đến rạp.
+
+4. Quy Định Đặt Vé & Soát Vé:
+- Khách hàng chọn ghế và giữ ghế tối đa 5 phút để hoàn tất thanh toán VietQR.
+- Sau khi thanh toán thành công, khách hàng vào mục "Vé Của Tôi" để lấy mã QR Code hoặc mã vé (CNV...) đưa cho nhân viên quầy soát vé khi vào phòng chiếu.
+"""
+
+
+def _http_request_json(
+    url: str,
+    method: str = "POST",
+    payload: dict = None,
+    headers: dict = None,
+    timeout: float = 8.0
+) -> tuple[int, str]:
+    req_headers = {"Content-Type": "application/json", "User-Agent": "CINEVIE-AI/1.0"}
+    if headers:
+        req_headers.update(headers)
+    data_bytes = json.dumps(payload).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(url, data=data_bytes, headers=req_headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.read().decode("utf-8")
+    except urllib.error.HTTPError as he:
+        return he.code, he.read().decode("utf-8", errors="ignore")
+    except Exception as e:
+        return 0, repr(e)
+
+
+def _clean_ai_output(text: str) -> str:
+    """Loại bỏ thẻ <think>...</think> (nếu model Qwen3 sinh ra) để tránh lỗi parse JSON hoặc lẫn vào câu trả lời."""
+    cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
+    return cleaned.strip()
+
+
+async def _get_groq_candidate_models(groq_key: str) -> list[str]:
+    """Lấy danh sách model khả dụng trên Groq, ưu tiên 4 model đã kiểm chứng."""
+    status, body = await asyncio.to_thread(
+        _http_request_json,
+        "https://api.groq.com/openai/v1/models",
+        "GET",
+        None,
+        {"Authorization": f"Bearer {groq_key}"},
+        4.0
+    )
+    if status == 200:
+        try:
+            data = json.loads(body)
+            available_models = [m["id"] for m in data.get("data", []) if "id" in m]
+
+            # Giữ đúng thứ tự ưu tiên của 4 model đã kiểm chứng
+            matched = [m for m in PROVEN_GROQ_MODELS if m in available_models]
+            if matched:
+                return matched
+
+            # Dự phòng nếu cả 4 model đều không có trong danh sách trả về
+            fallback_models = [
+                m for m in available_models
+                if "guard" not in m.lower() and "orpheus" not in m.lower()
+            ]
+            if fallback_models:
+                return fallback_models[:2]
+        except Exception as e:
+            print(f"Groq models list parse error: {repr(e)}")
+
+    # Nếu gọi endpoint /models lỗi, thử trực tiếp danh sách 4 model
+    return PROVEN_GROQ_MODELS
+
+
+async def call_ai_with_fallback(prompt: str, temperature: float = 0.3) -> tuple[str, str]:
+    # Tầng 1 (Chính): Groq xoay vòng qua 4 model ưu tiên
+    groq_key = os.getenv("GROQ_API_KEY")
+    if groq_key:
+        candidate_models = await _get_groq_candidate_models(groq_key)
+        for model_name in candidate_models:
+            groq_payload = {
+                "model": model_name,
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": temperature
+            }
+            status, body = await asyncio.to_thread(
+                _http_request_json,
+                "https://api.groq.com/openai/v1/chat/completions",
+                "POST",
+                groq_payload,
+                {"Authorization": f"Bearer {groq_key}"},
+                8.0
+            )
+            if status == 200:
+                try:
+                    data = json.loads(body)
+                    raw_text = data["choices"][0]["message"]["content"]
+                    clean_text = _clean_ai_output(raw_text) if raw_text else ""
+                    if clean_text:
+                        return clean_text, f"groq_{model_name}"
+                except Exception as parse_err:
+                    print(f"Groq parse error ({model_name}): {repr(parse_err)}")
+            else:
+                print(f"Groq failed ({model_name}) [{status}]: {body[:200]}")
+
+    # Tầng 2 (Dự phòng): Google Gemini
+    gemini_key = os.getenv("GEMINI_API_KEY")
+    if gemini_key:
+        payload = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": temperature}
+        }
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key={gemini_key}"
+        status, body = await asyncio.to_thread(_http_request_json, url, "POST", payload, None, 8.0)
+        if status == 200:
+            try:
+                data = json.loads(body)
+                text = data["candidates"][0]["content"]["parts"][0]["text"]
+                if text:
+                    return text.strip(), "gemini_3.8-flash"
+            except Exception as parse_err:
+                print(f"Gemini parse error: {repr(parse_err)}")
+
+    return "", "local_fallback"
+
 
 class ReviewRequest(BaseModel):
     content: str
 
-def get_bulletproof_model():
-    """Chỉ sử dụng 4 mô hình đã được user kiểm chứng là hoạt động 100%"""
-    try:
-        models_response = client.models.list()
-        available_models = [m.id for m in models_response.data]
-        
-        proven_models = [
-            "qwen/qwen3.8-27b",
-            "openai/gpt-oss-120b",
-            "openai/gpt-oss-20b",
-            "allam-2-7b"
-        ]
-        
-        for model in proven_models:
-            if model in available_models:
-                return model
-                
-        for m in available_models:
-            if "guard" not in m.lower() and "orpheus" not in m.lower():
-                return m
-                
-        return proven_models[0]
-    except Exception as e:
-        print(f"Lỗi danh sách model: {e}")
-        return "openai/gpt-oss-120b" 
+
+TOXIC_KEYWORDS = ["địt", "đụ", "lồn", "cặc", "buồi", "đéo", "vãi lồn", "ngu vl", "chết mẹ", "con đĩ"]
+
 
 @app.post("/api/ai/check-spoiler")
 async def check_spoiler(request: ReviewRequest):
-    try:
-        active_model = get_bulletproof_model()
-        if not active_model:
-            raise ValueError("Groq hiện đang sập toàn bộ hệ thống model.")
-            
-        prompt = f"""
-        Bạn là hệ thống kiểm duyệt bình luận phim.
-        Xác định xem bình luận sau có chứa spoiler (tiết lộ nội dung, kết phim) hay không. 
-        CHỈ TRẢ LỜI "True" HOẶC "False". Tuyệt đối không nói thêm gì khác.
-        
-        Bình luận: "{request.content}"
-        """
-        
-        chat_completion = client.chat.completions.create(
-            messages=[{"role": "user", "content": prompt}],
-            model=active_model,
-            temperature=0, 
-        )
-        
-        result_text = chat_completion.choices[0].message.content.strip().lower()
-        is_spoiler = True if "true" in result_text else False
-        
-        return {"is_spoiler": is_spoiler, "source": f"groq_{active_model}"}
+    prompt = f"""
+Bạn là hệ thống kiểm duyệt bình luận phim tự động của rạp CINEVIE.
+Hãy phân tích bình luận sau và trả về DUY NHẤT một chuỗi JSON hợp lệ (không có markdown ```json, không giải thích thêm) với 2 trường:
+- "is_toxic": true nếu bình luận chứa ngôn từ thô tục, chửi thề, xúc phạm, thù ghét, hoặc spam quảng cáo; ngược lại false.
+- "is_spoiler": true nếu bình luận tiết lộ nội dung quan trọng, cái kết phim, hoặc tình tiết bất ngờ (plot twist); ngược lại false.
 
-    except Exception as e:
-        print(f"Lỗi AI: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Lỗi AI: {str(e)}")
+Bình luận: "{request.content}"
+"""
+    raw_text, source = await call_ai_with_fallback(prompt, temperature=0.0)
+    if raw_text:
+        try:
+            cleaned = raw_text.replace("```json", "").replace("```", "").strip()
+            parsed = json.loads(cleaned)
+            return {
+                "is_toxic": bool(parsed.get("is_toxic", False)),
+                "is_spoiler": bool(parsed.get("is_spoiler", False)),
+                "source": source
+            }
+        except Exception as e:
+            print(f"JSON parse error in check_spoiler: {repr(e)}")
+
+    # Tầng 3: Local Keyword Fallback
+    lower_content = request.content.lower()
+    is_toxic_local = any(kw in lower_content for kw in TOXIC_KEYWORDS)
+    return {
+        "is_toxic": is_toxic_local,
+        "is_spoiler": False,
+        "source": "local_fallback"
+    }
+
 
 class ChatRequest(BaseModel):
     question: str
     context_data: str
 
+
 @app.post("/api/ai/chat")
 async def chat_cskh(request: ChatRequest):
-    try:
-        active_model = get_bulletproof_model()
-        if not active_model:
-            raise ValueError("Hệ thống AI đang bảo trì.")
-            
-        prompt = f"""
-        Bạn là nhân viên chăm sóc khách hàng cực kỳ thân thiện của rạp chiếu phim.
-        Nhiệm vụ: Trả lời câu hỏi của khách hàng CHỈ DỰA VÀO phần "Dữ liệu rạp phim" bên dưới.
-        Nếu khách hỏi ngoài lề hoặc dữ liệu không có, hãy lịch sự xin lỗi và nói không biết.
-        TUYỆT ĐỐI KHÔNG tự bịa ra hoặc lấy dữ liệu trên mạng. Trả lời ngắn gọn, súc tích.
-        
-        [Dữ liệu rạp phim]:
-        {request.context_data}
-        
-        [Câu hỏi của khách]: "{request.question}"
-        """
-        
-        chat_completion = client.chat.completions.create(
-            messages=[{"role": "user", "content": prompt}],
-            model=active_model,
-            temperature=0.3, # Tăng một chút sáng tạo để AI nói chuyện tự nhiên, có cảm xúc hơn
-        )
-        
-        answer = chat_completion.choices[0].message.content.strip()
-        
-        return {"answer": answer, "source": f"groq_{active_model}"}
+    prompt = f"""
+Bạn là Trợ lý AI chăm sóc khách hàng thân thiện, chuyên nghiệp của rạp chiếu phim CINEVIE.
+Nhiệm vụ: Trả lời câu hỏi của khách hàng CHỈ DỰA VÀO "Tài liệu nội bộ rạp" và "Dữ liệu phim & suất chiếu thực tế" dưới đây.
+Nếu khách hỏi thông tin không có trong dữ liệu, hãy lịch sự xin lỗi và hướng dẫn khách liên hệ Hotline 1900 6868.
+Trả lời ngắn gọn, rõ ràng, tự nhiên bằng tiếng Việt, có thể dùng emoji nhẹ nhàng.
+ĐẶC BIỆT: Khi nhắc đến phim hoặc suất chiếu cụ thể có sẵn đường dẫn (/movie/... hoặc /booking/...), hãy gắn kèm link dạng Markdown `[Tên nút](/movie/ID)` hoặc `[Đặt vé suất HH:mm](/booking/ID)` để khách hàng bấm vào chuyển trang đặt vé ngay lập tức!
 
-    except Exception as e:
-        print(f"Lỗi AI Chat: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Lỗi AI Chat: {str(e)}")
+[Tài liệu nội bộ rạp]:
+{CINEMA_KNOWLEDGE_BASE}
+
+[Dữ liệu phim & suất chiếu thực tế hiện tại]:
+{request.context_data}
+
+[Câu hỏi của khách hàng]: "{request.question}"
+"""
+    answer, source = await call_ai_with_fallback(prompt, temperature=0.3)
+    if answer:
+        return {"answer": answer, "source": source}
+
+    return {
+        "answer": "Hiện tại hệ thống AI đang quá tải, nhưng rạp CINEVIE mở cửa từ 08:00 - 23:00 hàng ngày tại Khu II, ĐH Cần Thơ. Bạn có thể xem lịch chiếu trực tiếp trên trang chủ hoặc liên hệ Hotline 1900 6868 để được hỗ trợ ngay nhé!",
+        "source": "local_fallback"
+    }
+
 
 @app.get("/")
 def read_root():
-    return {"message": "AI Microservice đang hoạt động!"}
+    return {
+        "message": "AI Microservice (Groq 4-Model Primary + Gemini Backup + Local Fallback) đang hoạt động!",
+        "groq_models": PROVEN_GROQ_MODELS
+    }
