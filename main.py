@@ -105,7 +105,22 @@ async def _get_groq_candidate_models(groq_key: str) -> list[str]:
     return PROVEN_GROQ_MODELS
 
 
-async def call_ai_with_fallback(prompt: str, temperature: float = 0.3) -> tuple[str, str]:
+async def call_ai_with_fallback(
+    prompt: str,
+    temperature: float = 0.3,
+    system_prompt: str = None,
+    history: list[dict] = None
+) -> tuple[str, str]:
+    # Tạo danh sách hội thoại nhiều lượt cho Groq
+    groq_messages = []
+    if system_prompt:
+        groq_messages.append({"role": "system", "content": system_prompt})
+    if history:
+        for item in history:
+            role = "assistant" if item.get("role") in ("ai", "assistant") else "user"
+            groq_messages.append({"role": role, "content": item.get("content", "")})
+    groq_messages.append({"role": "user", "content": prompt})
+
     # Tầng 1 (Chính): Groq xoay vòng qua 4 model ưu tiên
     groq_key = os.getenv("GROQ_API_KEY")
     if groq_key:
@@ -113,7 +128,7 @@ async def call_ai_with_fallback(prompt: str, temperature: float = 0.3) -> tuple[
         for model_name in candidate_models:
             groq_payload = {
                 "model": model_name,
-                "messages": [{"role": "user", "content": prompt}],
+                "messages": groq_messages,
                 "temperature": temperature
             }
             status, body = await asyncio.to_thread(
@@ -139,10 +154,20 @@ async def call_ai_with_fallback(prompt: str, temperature: float = 0.3) -> tuple[
     # Tầng 2 (Dự phòng): Google Gemini
     gemini_key = os.getenv("GEMINI_API_KEY")
     if gemini_key:
+        gemini_contents = []
+        if history:
+            for item in history:
+                g_role = "model" if item.get("role") in ("ai", "assistant") else "user"
+                gemini_contents.append({"role": g_role, "parts": [{"text": item.get("content", "")}]})
+        gemini_contents.append({"role": "user", "parts": [{"text": prompt}]})
+
         payload = {
-            "contents": [{"parts": [{"text": prompt}]}],
+            "contents": gemini_contents,
             "generationConfig": {"temperature": temperature}
         }
+        if system_prompt:
+            payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
+
         url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key={gemini_key}"
         status, body = await asyncio.to_thread(_http_request_json, url, "POST", payload, None, 8.0)
         if status == 200:
@@ -197,29 +222,43 @@ Bình luận: "{request.content}"
     }
 
 
+class MessageItem(BaseModel):
+    role: str
+    content: str
+
+
 class ChatRequest(BaseModel):
     question: str
     context_data: str
+    history: list[MessageItem] = []
 
 
 @app.post("/api/ai/chat")
 async def chat_cskh(request: ChatRequest):
-    prompt = f"""
-Bạn là Trợ lý AI chăm sóc khách hàng thân thiện, chuyên nghiệp của rạp chiếu phim CINEVIE.
+    system_instruction = f"""
+Bạn là Trợ lý AI chăm sóc khách hàng chuyên nghiệp của rạp chiếu phim CINEVIE.
 Nhiệm vụ: Trả lời câu hỏi của khách hàng CHỈ DỰA VÀO "Tài liệu nội bộ rạp" và "Dữ liệu phim & suất chiếu thực tế" dưới đây.
 Nếu khách hỏi thông tin không có trong dữ liệu, hãy lịch sự xin lỗi và hướng dẫn khách liên hệ Hotline 1900 6868.
-Trả lời ngắn gọn, rõ ràng, tự nhiên bằng tiếng Việt, có thể dùng emoji nhẹ nhàng.
-ĐẶC BIỆT: Khi nhắc đến phim hoặc suất chiếu cụ thể có sẵn đường dẫn (/movie/... hoặc /booking/...), hãy gắn kèm link dạng Markdown `[Tên nút](/movie/ID)` hoặc `[Đặt vé suất HH:mm](/booking/ID)` để khách hàng bấm vào chuyển trang đặt vé ngay lập tức!
+
+Quy tắc trình bày bắt buộc:
+- Trả lời ngắn gọn, rõ ràng, lịch sự bằng tiếng Việt thuần túy.
+- HẠN CHẾ sử dụng emoji hay icon trang trí.
+- KHÔNG dùng dấu sao in đậm (**text**) hay dấu hoa thị (*) đầu dòng; dùng dấu gạch ngang (-) nếu cần liệt kê.
+- Khi nhắc đến phim hoặc suất chiếu cụ thể có sẵn đường dẫn (/movie/... hoặc /booking/...), hãy gắn kèm link dạng Markdown `[Tên nút](/movie/ID)` hoặc `[Đặt vé suất HH:mm](/booking/ID)` để hệ thống tạo nút bấm.
 
 [Tài liệu nội bộ rạp]:
 {CINEMA_KNOWLEDGE_BASE}
 
 [Dữ liệu phim & suất chiếu thực tế hiện tại]:
 {request.context_data}
-
-[Câu hỏi của khách hàng]: "{request.question}"
 """
-    answer, source = await call_ai_with_fallback(prompt, temperature=0.3)
+    history_dicts = [{"role": m.role, "content": m.content} for m in request.history]
+    answer, source = await call_ai_with_fallback(
+        prompt=request.question,
+        temperature=0.3,
+        system_prompt=system_instruction,
+        history=history_dicts
+    )
     if answer:
         return {"answer": answer, "source": source}
 
