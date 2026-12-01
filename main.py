@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from pydantic import BaseModel
 import os
@@ -7,9 +8,19 @@ import asyncio
 import urllib.request
 import urllib.error
 from dotenv import load_dotenv
+from rag_engine import rag_engine
 
 load_dotenv()
-app = FastAPI(title="AI Microservice - CINEVIE Cinema")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Tự động nạp hoặc tạo vector index cho thư mục docs/ khi khởi động server
+    await asyncio.to_thread(rag_engine.build_or_load_index)
+    yield
+
+
+app = FastAPI(title="AI Microservice - CINEVIE Cinema", lifespan=lifespan)
 
 # Danh sách 4 model Groq ưu tiên theo thứ tự
 PROVEN_GROQ_MODELS = [
@@ -18,30 +29,6 @@ PROVEN_GROQ_MODELS = [
     "openai/gpt-oss-20b",
     "allam-2-7b"
 ]
-
-CINEMA_KNOWLEDGE_BASE = """
-=== THÔNG TIN HỆ THỐNG RẠP CHIẾU PHIM CINEVIE ===
-1. Địa chỉ & Liên hệ:
-- Địa chỉ: Khu II, Đường 3/2, Phường Xuân Khánh, Quận Ninh Kiều, TP. Cần Thơ (Đại học Cần Thơ).
-- Giờ mở cửa: 08:00 sáng đến 23:00 đêm tất cả các ngày trong tuần (kể cả Lễ, Tết).
-- Hotline CSKH: 1900 6868 | Hỗ trợ vé online: 0292 3832 663.
-- Email hỗ trợ: cinemavnam@gmail.com | support@cinevie.vn.
-
-2. Bảng Giá Vé & Phụ Thu Ghế:
-- Ghế Thường (Standard): Tính theo giá gốc của suất chiếu (thường từ 75.000đ - 100.000đ tùy phim và khung giờ).
-- Ghế VIP: Phụ thu +15.000đ / ghế.
-- Ghế Đôi (Couple): Phụ thu +30.000đ / ghế.
-
-3. Chính Sách Điểm Thưởng CINEVIE Rewards:
-- Áp dụng cho khách hàng đặt vé online qua VietQR trên website.
-- Quy tắc tích điểm: Mỗi 100đ thực trả cho vé xem phim đổi được 1 điểm thưởng.
-- Quy tắc sử dụng điểm: 1 điểm = 1đ giảm trực tiếp vào hóa đơn đặt vé lần sau (giảm tối đa 30% tổng giá trị hóa đơn).
-- Đặc quyền sinh nhật: Thành viên có sinh nhật trong tháng được tặng 1 Vé Xem Phim 2D Miễn Phí và 1 Combo Bắp Nước khi đến rạp.
-
-4. Quy Định Đặt Vé & Soát Vé:
-- Khách hàng chọn ghế và giữ ghế tối đa 5 phút để hoàn tất thanh toán VietQR.
-- Sau khi thanh toán thành công, khách hàng vào mục "Vé Của Tôi" để lấy mã QR Code hoặc mã vé (CNV...) đưa cho nhân viên quầy soát vé khi vào phòng chiếu.
-"""
 
 
 def _http_request_json(
@@ -233,8 +220,18 @@ class ChatRequest(BaseModel):
     history: list[MessageItem] = []
 
 
+@app.post("/api/ai/reload-docs")
+async def reload_documents():
+    """Làm mới chỉ mục vector khi thêm/sửa/xóa file tài liệu trong thư mục docs/."""
+    result = await asyncio.to_thread(rag_engine.build_or_load_index, True)
+    return {"message": "Đã cập nhật chỉ mục tài liệu thành công!", **result}
+
+
 @app.post("/api/ai/chat")
 async def chat_cskh(request: ChatRequest):
+    # Truy xuất 3 đoạn tài liệu liên quan nhất từ thư mục docs/ bằng Semantic Search
+    retrieved_knowledge = await rag_engine.search(request.question, top_k=3)
+
     system_instruction = f"""
 Bạn là Trợ lý AI chăm sóc khách hàng chuyên nghiệp của rạp chiếu phim CINEVIE.
 Nhiệm vụ: Trả lời câu hỏi của khách hàng CHỈ DỰA VÀO "Tài liệu nội bộ rạp" và "Dữ liệu phim & suất chiếu thực tế" dưới đây.
@@ -246,8 +243,8 @@ Quy tắc trình bày bắt buộc:
 - KHÔNG dùng dấu sao in đậm (**text**) hay dấu hoa thị (*) đầu dòng; dùng dấu gạch ngang (-) nếu cần liệt kê.
 - Khi nhắc đến phim hoặc suất chiếu cụ thể có sẵn đường dẫn (/movie/... hoặc /booking/...), hãy gắn kèm link dạng Markdown `[Tên nút](/movie/ID)` hoặc `[Đặt vé suất HH:mm](/booking/ID)` để hệ thống tạo nút bấm.
 
-[Tài liệu nội bộ rạp]:
-{CINEMA_KNOWLEDGE_BASE}
+[Tài liệu nội bộ rạp được truy xuất]:
+{retrieved_knowledge}
 
 [Dữ liệu phim & suất chiếu thực tế hiện tại]:
 {request.context_data}
@@ -271,6 +268,7 @@ Quy tắc trình bày bắt buộc:
 @app.get("/")
 def read_root():
     return {
-        "message": "AI Microservice (Groq 4-Model Primary + Gemini Backup + Local Fallback) đang hoạt động!",
-        "groq_models": PROVEN_GROQ_MODELS
+        "message": "AI Microservice (Groq 4-Model Primary + Gemini Backup + Local Fallback + RAG) đang hoạt động!",
+        "groq_models": PROVEN_GROQ_MODELS,
+        "rag_chunks_loaded": len(rag_engine.chunks)
     }
