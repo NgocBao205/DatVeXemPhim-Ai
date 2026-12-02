@@ -226,10 +226,18 @@ async def reload_documents():
     result = await asyncio.to_thread(rag_engine.build_or_load_index, True)
     return {"message": "Đã cập nhật chỉ mục tài liệu thành công!", **result}
 
-
+def _sanitize_chat_html(text: str) -> str:
+    """Chuẩn hóa định dạng câu trả lời và giữ lại duy nhất các thẻ HTML an toàn cho card phim/suất chiếu."""
+    cleaned = re.sub(r"\*\*(.*?)\*\*", r"\1", text)
+    cleaned = re.sub(r"^\s*\*\s+", "- ", cleaned, flags=re.MULTILINE)
+    # Loại bỏ các thẻ nguy hiểm hoặc event handler nếu LLM vô tình sinh ra
+    cleaned = re.sub(r"<(script|iframe|style|object|embed)[^>]*>.*?</\1>", "", cleaned, flags=re.DOTALL | re.IGNORECASE)
+    cleaned = re.sub(r"\s+on\w+\s*=\s*(['\"]).*?\1", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"javascript:", "", cleaned, flags=re.IGNORECASE)
+    return cleaned.strip()
+    
 @app.post("/api/ai/chat")
 async def chat_cskh(request: ChatRequest):
-    # Truy xuất 3 đoạn tài liệu liên quan nhất từ thư mục docs/ bằng Semantic Search
     retrieved_knowledge = await rag_engine.search(request.question, top_k=3)
 
     system_instruction = f"""
@@ -241,7 +249,11 @@ Quy tắc trình bày bắt buộc:
 - Trả lời ngắn gọn, rõ ràng, lịch sự bằng tiếng Việt thuần túy.
 - HẠN CHẾ sử dụng emoji hay icon trang trí.
 - KHÔNG dùng dấu sao in đậm (**text**) hay dấu hoa thị (*) đầu dòng; dùng dấu gạch ngang (-) nếu cần liệt kê.
-- Khi nhắc đến phim hoặc suất chiếu cụ thể có sẵn đường dẫn (/movie/... hoặc /booking/...), hãy gắn kèm link dạng Markdown `[Tên nút](/movie/ID)` hoặc `[Đặt vé suất HH:mm](/booking/ID)` để hệ thống tạo nút bấm.
+- KHÔNG dùng link Markdown `[text](url)`.
+- Trường hợp 1 — Khi nhắc đến hoặc gợi ý một PHIM cụ thể (có Link phim `/movie/ID`), BẮT BUỘC chèn đúng thẻ HTML `<a>` sau (lấy đúng URL Poster, Tên phim và Link phim từ dữ liệu):
+  <a href="/movie/ID" class="ai-media-card"><img src="URL_POSTER" alt="Tên phim" /><div class="ai-media-info"><span class="ai-media-title">Tên phim</span></div></a>
+- Trường hợp 2 — Khi nhắc đến hoặc gợi ý một SUẤT CHIẾU cụ thể (có Link đặt vé `/booking/ID`), BẮT BUỘC chèn đúng thẻ HTML `<a>` sau, bên dưới tên phim phải ghi rõ suất chiếu và ngày chiếu:
+  <a href="/booking/ID" class="ai-media-card"><img src="URL_POSTER" alt="Tên phim" /><div class="ai-media-info"><span class="ai-media-title">Tên phim</span><span class="ai-media-meta">Suất chiếu: HH:mm | Ngày chiếu: DD/MM/YYYY</span></div></a>
 
 [Tài liệu nội bộ rạp được truy xuất]:
 {retrieved_knowledge}
@@ -257,7 +269,7 @@ Quy tắc trình bày bắt buộc:
         history=history_dicts
     )
     if answer:
-        return {"answer": answer, "source": source}
+        return {"answer": _sanitize_chat_html(answer), "source": source}
 
     return {
         "answer": "Hiện tại hệ thống AI đang quá tải, nhưng rạp CINEVIE mở cửa từ 08:00 - 23:00 hàng ngày tại Khu II, ĐH Cần Thơ. Bạn có thể xem lịch chiếu trực tiếp trên trang chủ hoặc liên hệ Hotline 1900 6868 để được hỗ trợ ngay nhé!",
