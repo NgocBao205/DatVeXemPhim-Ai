@@ -227,13 +227,16 @@ async def reload_documents():
     return {"message": "Đã cập nhật chỉ mục tài liệu thành công!", **result}
 
 def _sanitize_chat_html(text: str) -> str:
-    """Chuẩn hóa định dạng câu trả lời và giữ lại duy nhất các thẻ HTML an toàn cho card phim/suất chiếu."""
+    """Chuẩn hóa định dạng câu trả lời, xóa dòng trống thừa quanh thẻ card và lọc HTML an toàn."""
     cleaned = re.sub(r"\*\*(.*?)\*\*", r"\1", text)
     cleaned = re.sub(r"^\s*\*\s+", "- ", cleaned, flags=re.MULTILINE)
-    # Loại bỏ các thẻ nguy hiểm hoặc event handler nếu LLM vô tình sinh ra
+    # Loại bỏ các thẻ nguy hiểm hoặc event handler
     cleaned = re.sub(r"<(script|iframe|style|object|embed)[^>]*>.*?</\1>", "", cleaned, flags=re.DOTALL | re.IGNORECASE)
     cleaned = re.sub(r"\s+on\w+\s*=\s*(['\"]).*?\1", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"javascript:", "", cleaned, flags=re.IGNORECASE)
+    # Xóa các ký tự xuống dòng thừa ngay trước <a ...> và ngay sau </a>
+    cleaned = re.sub(r"\s*\n+\s*(<a\b[^>]*>)", r"\1", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"(</a>)\s*\n+\s*", r"\1", cleaned, flags=re.IGNORECASE)
     return cleaned.strip()
     
 @app.post("/api/ai/chat")
@@ -250,8 +253,9 @@ Quy tắc trình bày bắt buộc:
 - HẠN CHẾ sử dụng emoji hay icon trang trí.
 - KHÔNG dùng dấu sao in đậm (**text**) hay dấu hoa thị (*) đầu dòng; dùng dấu gạch ngang (-) nếu cần liệt kê.
 - KHÔNG dùng link Markdown `[text](url)`.
-- Trường hợp 1 — Khi nhắc đến hoặc gợi ý một PHIM cụ thể (có Link phim `/movie/ID`), BẮT BUỘC chèn đúng thẻ HTML `<a>` sau (lấy đúng URL Poster, Tên phim và Link phim từ dữ liệu):
-  <a href="/movie/ID" class="ai-media-card"><img src="URL_POSTER" alt="Tên phim" /><div class="ai-media-info"><span class="ai-media-title">Tên phim</span></div></a>
+- KHÔNG chèn dòng trống trước hoặc sau thẻ `<a>`.
+- Trường hợp 1 — Khi nhắc đến hoặc gợi ý một PHIM cụ thể (có Link phim `/movie/ID`), BẮT BUỘC chèn đúng thẻ HTML `<a>` sau, bên dưới tên phim phải ghi số sao theo Điểm TMDB (nếu Điểm TMDB là "Chưa có" thì ghi `★ Chưa có đánh giá`):
+  <a href="/movie/ID" class="ai-media-card"><img src="URL_POSTER" alt="Tên phim" /><div class="ai-media-info"><span class="ai-media-title">Tên phim</span><span class="ai-media-rating">★ ĐIỂM_TMDB/10</span></div></a>
 - Trường hợp 2 — Khi nhắc đến hoặc gợi ý một SUẤT CHIẾU cụ thể (có Link đặt vé `/booking/ID`), BẮT BUỘC chèn đúng thẻ HTML `<a>` sau, bên dưới tên phim phải ghi rõ suất chiếu và ngày chiếu:
   <a href="/booking/ID" class="ai-media-card"><img src="URL_POSTER" alt="Tên phim" /><div class="ai-media-info"><span class="ai-media-title">Tên phim</span><span class="ai-media-meta">Suất chiếu: HH:mm | Ngày chiếu: DD/MM/YYYY</span></div></a>
 
