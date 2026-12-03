@@ -173,15 +173,29 @@ class ReviewRequest(BaseModel):
     content: str
 
 
-TOXIC_KEYWORDS = ["địt", "đụ", "lồn", "cặc", "buồi", "đéo", "vãi lồn", "ngu vl", "chết mẹ", "con đĩ"]
+TOXIC_KEYWORDS = [
+    "địt", "đụ", "lồn", "cặc", "buồi", "đéo", "vãi lồn", "ngu vl",
+    "chết mẹ", "con đĩ", "đm", "đcm", "vcl", "vkl", "clm", "óc chó", "súc vật"
+]
+
+
+def _check_local_toxic(text: str) -> bool:
+    lower_content = text.lower().strip()
+    for kw in TOXIC_KEYWORDS:
+        pattern = rf"(?:^|\s|[.,!?;:'\"()\[\]]){re.escape(kw)}(?:$|\s|[.,!?;:'\"()\[\]])"
+        if re.search(pattern, lower_content):
+            return True
+    return False
 
 
 @app.post("/api/ai/check-spoiler")
 async def check_spoiler(request: ReviewRequest):
+    is_toxic_local = _check_local_toxic(request.content)
+
     prompt = f"""
 Bạn là hệ thống kiểm duyệt bình luận phim tự động của rạp CINEVIE.
 Hãy phân tích bình luận sau và trả về DUY NHẤT một chuỗi JSON hợp lệ (không có markdown ```json, không giải thích thêm) với 2 trường:
-- "is_toxic": true nếu bình luận chứa ngôn từ thô tục, chửi thề, xúc phạm, thù ghét, hoặc spam quảng cáo; ngược lại false.
+- "is_toxic": true nếu bình luận chứa ngôn từ thô tục, chửi thề, viết tắt tục tĩu, xúc phạm cá nhân/tập thể, thù ghét, hoặc spam quảng cáo; ngược lại false.
 - "is_spoiler": true nếu bình luận tiết lộ nội dung quan trọng, cái kết phim, hoặc tình tiết bất ngờ (plot twist); ngược lại false.
 
 Bình luận: "{request.content}"
@@ -192,16 +206,13 @@ Bình luận: "{request.content}"
             cleaned = raw_text.replace("```json", "").replace("```", "").strip()
             parsed = json.loads(cleaned)
             return {
-                "is_toxic": bool(parsed.get("is_toxic", False)),
+                "is_toxic": bool(parsed.get("is_toxic", False)) or is_toxic_local,
                 "is_spoiler": bool(parsed.get("is_spoiler", False)),
                 "source": source
             }
         except Exception as e:
             print(f"JSON parse error in check_spoiler: {repr(e)}")
 
-    # Tầng 3: Local Keyword Fallback
-    lower_content = request.content.lower()
-    is_toxic_local = any(kw in lower_content for kw in TOXIC_KEYWORDS)
     return {
         "is_toxic": is_toxic_local,
         "is_spoiler": False,
