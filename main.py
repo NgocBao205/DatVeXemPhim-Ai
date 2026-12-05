@@ -7,12 +7,14 @@ import json
 import time
 import random
 import asyncio
+import logging
 import urllib.request
 import urllib.error
 from dotenv import load_dotenv
 from rag_engine import rag_engine
 
 load_dotenv()
+logger = logging.getLogger("uvicorn.error")
 
 
 @asynccontextmanager
@@ -23,22 +25,22 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="AI Microservice - CINEVIE Cinema", lifespan=lifespan)
 
-# Đường dẫn trang "Xem thêm" trên Frontend (khớp với router/index.js)
 MOVIES_PAGE_URL = "/movies"
 SHOWTIMES_PAGE_URL = "/showtimes"
 
-# Giới hạn độ dài đầu vào & đầu ra (vì dùng mã rút gọn [[MOVIE:ID]] nên output rất nhẹ)
+# Giới hạn độ dài đầu vào & đầu ra
 MAX_INPUT_CHARS = 500
 MAX_OUTPUT_CARDS = 4
 MAX_OUTPUT_CHARS = 1200
 
-# Chỉ dùng 2 model ngữ cảnh lớn & output cao cho Chatbot
+# Model Groq cho Chatbot
 CHAT_GROQ_MODELS = [
+    "qwen/qwen3.8-27b",
     "openai/gpt-oss-120b",
     "openai/gpt-oss-20b"
 ]
 
-# 4 model dùng cho kiểm duyệt bình luận ngắn
+# Model Groq cho Duyệt bình luận
 MODERATION_GROQ_MODELS = [
     "allam-2-7b",
     "qwen/qwen3.8-27b",
@@ -106,7 +108,7 @@ async def call_ai_with_fallback(
 
     hit_context_limit = False
 
-    # Tầng 1 (Chính): Groq xoay vòng ngẫu nhiên
+    # Groq xoay vòng ngẫu nhiên
     groq_key = os.getenv("GROQ_API_KEY")
     if groq_key:
         target_pool = model_pool if model_pool else CHAT_GROQ_MODELS
@@ -143,39 +145,6 @@ async def call_ai_with_fallback(
                 if status in (429, 400):
                     _groq_model_cooldowns[model_name] = time.time() + MODEL_COOLDOWN_SECONDS
                 print(f"Groq failed ({model_name}) [{status}]: {body[:200]}")
-
-    # Tầng 2 (Dự phòng): Google Gemini
-    gemini_key = os.getenv("GEMINI_API_KEY")
-    if gemini_key:
-        gemini_contents = []
-        if history:
-            for item in history:
-                g_role = "model" if item.get("role") in ("ai", "assistant") else "user"
-                gemini_contents.append({"role": g_role, "parts": [{"text": item.get("content", "")}]})
-        gemini_contents.append({"role": "user", "parts": [{"text": prompt}]})
-
-        payload = {
-            "contents": gemini_contents,
-            "generationConfig": {
-                "temperature": temperature,
-                "maxOutputTokens": max_tokens
-            }
-        }
-        if system_prompt:
-            payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
-
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key={gemini_key}"
-        status, body = await asyncio.to_thread(_http_request_json, url, "POST", payload, None, 8.0)
-        if status == 200:
-            try:
-                data = json.loads(body)
-                candidate = data["candidates"][0]
-                text = candidate["content"]["parts"][0]["text"]
-                is_truncated = (candidate.get("finishReason") == "MAX_TOKENS")
-                if text:
-                    return text.strip(), "gemini_3.8-flash", is_truncated
-            except Exception as parse_err:
-                print(f"Gemini parse error: {repr(parse_err)}")
 
     if hit_context_limit:
         return (
@@ -268,7 +237,6 @@ def _sanitize_chat_html(text: str) -> str:
     cleaned = re.sub(r"\s+on\w+\s*=\s*(['\"]).*?\1", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"javascript:", "", cleaned, flags=re.IGNORECASE)
 
-    # Xóa các dấu gạch ngang / ký tự đầu dòng đứng trơ trọi ngay trước mã [[MOVIE:ID]] hoặc [[SHOWTIME:ID]]
     cleaned = re.sub(
         r"(?:^|\n)\s*[-*•]\s*(?=\[\[\s*(?:MOVIE|SHOWTIME)\s*:)",
         "\n",
@@ -284,17 +252,14 @@ def _enforce_output_limit(text: str, question: str, is_truncated: bool) -> str:
     tags = list(tag_pattern.finditer(text))
     was_trimmed = is_truncated
 
-    # 1. Nếu có nhiều hơn MAX_OUTPUT_CARDS mã thẻ -> giữ lại tối đa 4 thẻ đầu
     if len(tags) > MAX_OUTPUT_CARDS:
         text = text[:tags[MAX_OUTPUT_CARDS - 1].end()].strip()
         tags = list(tag_pattern.finditer(text))
         was_trimmed = True
-    # 2. Nếu vượt MAX_OUTPUT_CHARS hoặc bị AI cắt ngang giữa chừng
     elif was_trimmed or len(text) > MAX_OUTPUT_CHARS:
         if len(text) > MAX_OUTPUT_CHARS:
             text = text[:MAX_OUTPUT_CHARS]
 
-        # Xóa mã thẻ bị cắt dở ở cuối (nếu có)
         text = re.sub(r"\[\[[^\]]*$", "", text).strip()
 
         valid_tags = list(tag_pattern.finditer(text))
@@ -311,7 +276,6 @@ def _enforce_output_limit(text: str, question: str, is_truncated: bool) -> str:
 
         was_trimmed = True
 
-    # 3. Gắn nút <a> Xem thêm nếu nội dung bị cắt bớt HOẶC đang liệt kê từ 3 thẻ trở lên
     if (was_trimmed or len(tags) >= 3) and 'class="ai-view-more"' not in text:
         lower_q = question.lower()
         if any(kw in lower_q for kw in ("suất chiếu", "lịch chiếu", "đặt vé", "giờ chiếu")) or "SHOWTIME:" in text.upper():
@@ -329,6 +293,7 @@ def _enforce_output_limit(text: str, question: str, is_truncated: bool) -> str:
 @app.post("/api/ai/chat")
 async def chat_cskh(request: ChatRequest):
     if len(request.question.strip()) > MAX_INPUT_CHARS:
+        logger.info("[AI Chat] Model đã dùng: input_too_long")
         return {
             "answer": f"Xin lỗi bạn, câu hỏi của bạn quá dài (vượt quá {MAX_INPUT_CHARS} ký tự) nên mình chưa thể xử lý hết. Bạn vui lòng rút gọn nội dung hoặc chia thành từng câu hỏi ngắn để CINEVIE hỗ trợ chính xác nhất nhé!",
             "source": "input_too_long"
@@ -368,8 +333,10 @@ Quy tắc trình bày bắt buộc:
     if answer:
         sanitized = _sanitize_chat_html(answer)
         final_answer = _enforce_output_limit(sanitized, request.question, is_truncated)
+        logger.info(f"[AI Chat] Model đã dùng: {source}")
         return {"answer": final_answer, "source": source}
 
+    logger.info("[AI Chat] Model đã dùng: local_fallback")
     return {
         "answer": "Hiện tại hệ thống AI đang quá tải, nhưng rạp CINEVIE mở cửa từ 08:00 - 23:00 hàng ngày tại Khu II, ĐH Cần Thơ. Bạn có thể xem lịch chiếu trực tiếp trên trang chủ hoặc liên hệ Hotline 1900 6868 để được hỗ trợ ngay nhé!",
         "source": "local_fallback"
@@ -379,7 +346,7 @@ Quy tắc trình bày bắt buộc:
 @app.get("/")
 def read_root():
     return {
-        "message": "AI Microservice (Groq Random Load Balancing + Gemini Backup + Local Fallback + RAG) đang hoạt động!",
+        "message": "AI Microservice: Groq Random Load Balancing + Local Fallback + RAG đang hoạt động!",
         "chat_groq_models": CHAT_GROQ_MODELS,
         "moderation_groq_models": MODERATION_GROQ_MODELS,
         "rag_chunks_loaded": len(rag_engine.chunks)

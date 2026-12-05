@@ -1,8 +1,8 @@
 ## Hướng dẫn các bước đặt vé trực tuyến trên website
 
 - Bước 1: Đăng nhập tài khoản thành viên CINEVIE, chọn phim và suất chiếu mong muốn.
-- Bước 2: Chọn ghế trên sơ đồ phòng chiếu (tối đa 6 ghế mỗi lần đặt, hệ thống giữ ghế trong 5 phút).
-- Bước 3: Áp dụng điểm thưởng CINEVIE Rewards (nếu có) và quét mã VietQR để hoàn tất thanh toán.
+- Bước 2: Chọn ghế trên sơ đồ phòng chiếu, tối đa 8 ghế mỗi lần đặt, hệ thống giữ ghế trong 5 phút.
+- Bước 3: Áp dụng điểm thưởng CINEVIE Rewards, nếu có, và quét mã VietQR để hoàn tất thanh toán.
 - Bước 4: Vào mục "Vé Của Tôi" để lấy mã QR Code hoặc mã vé (CNV...) đưa cho nhân viên quầy soát vé.
 
 ## Xử lý sự cố đã chuyển khoản VietQR nhưng chưa nhận được vé

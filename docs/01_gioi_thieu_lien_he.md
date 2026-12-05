@@ -1,7 +1,7 @@
 ## Địa chỉ và Giờ mở cửa CINEVIE
 
-- Địa chỉ: Khu II, Đường 3/2, Phường Xuân Khánh, Quận Ninh Kiều, TP. Cần Thơ (Đại học Cần Thơ).
-- Giờ mở cửa: 08:00 sáng đến 23:00 đêm tất cả các ngày trong tuần (kể cả Lễ, Tết).
+- Địa chỉ: Đại học Cần Thơ, Khu II, Đường 3/2, Phường Xuân Khánh, Quận Ninh Kiều, TP. Cần Thơ.
+- Giờ mở cửa: 08:00 sáng đến 23:00 đêm tất cả các ngày trong tuần kể cả Lễ, Tết.
 
 ## Kênh liên hệ Chăm sóc khách hàng
 

@@ -2,7 +2,7 @@
 
 - Đối tượng áp dụng: Khách hàng đặt vé online thanh toán qua VietQR trên website.
 - Quy tắc tích điểm: Mỗi 100đ thực trả cho vé xem phim đổi được 1 điểm thưởng.
-- Quy tắc tiêu điểm: 1 điểm = 1đ giảm trực tiếp vào hóa đơn đặt vé lần sau (giảm tối đa 30% tổng giá trị hóa đơn).
+- Quy tắc tiêu điểm: 1 điểm = 1đ giảm trực tiếp vào hóa đơn đặt vé lần sau, giảm tối đa 30% tổng giá trị hóa đơn.
 
 ## Đặc quyền sinh nhật thành viên
 
