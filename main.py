@@ -23,7 +23,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="AI Microservice - CINEVIE Cinema", lifespan=lifespan)
+app = FastAPI(title="AI Microservice - Cinevie Cinema", lifespan=lifespan)
 
 MOVIES_PAGE_URL = "/movies"
 SHOWTIMES_PAGE_URL = "/showtimes"
@@ -180,7 +180,7 @@ async def check_spoiler(request: ReviewRequest):
     is_toxic_local = _check_local_toxic(request.content)
 
     prompt = f"""
-Bạn là hệ thống kiểm duyệt bình luận phim tự động của rạp CINEVIE.
+Bạn là hệ thống kiểm duyệt bình luận phim tự động của rạp Cinevie.
 Hãy phân tích bình luận sau và trả về DUY NHẤT một chuỗi JSON hợp lệ (không có markdown ```json, không giải thích thêm) với 2 trường:
 - "is_toxic": true nếu bình luận chứa ngôn từ thô tục, chửi thề, viết tắt tục tĩu, xúc phạm cá nhân/tập thể, thù ghét, hoặc spam quảng cáo; ngược lại false.
 - "is_spoiler": true nếu bình luận tiết lộ nội dung quan trọng, cái kết phim, hoặc tình tiết bất ngờ (plot twist); ngược lại false.
@@ -295,14 +295,14 @@ async def chat_cskh(request: ChatRequest):
     if len(request.question.strip()) > MAX_INPUT_CHARS:
         logger.info("[AI Chat] Model đã dùng: input_too_long")
         return {
-            "answer": f"Xin lỗi bạn, câu hỏi của bạn quá dài (vượt quá {MAX_INPUT_CHARS} ký tự) nên mình chưa thể xử lý hết. Bạn vui lòng rút gọn nội dung hoặc chia thành từng câu hỏi ngắn để CINEVIE hỗ trợ chính xác nhất nhé!",
+            "answer": f"Xin lỗi bạn, câu hỏi của bạn quá dài (vượt quá {MAX_INPUT_CHARS} ký tự) nên mình chưa thể xử lý hết. Bạn vui lòng rút gọn nội dung hoặc chia thành từng câu hỏi ngắn để Cinevie hỗ trợ chính xác nhất nhé!",
             "source": "input_too_long"
         }
 
     retrieved_knowledge = await rag_engine.search(request.question, top_k=2)
 
     system_instruction = f"""
-Bạn là Trợ lý AI chăm sóc khách hàng chuyên nghiệp của rạp chiếu phim CINEVIE.
+Bạn là Trợ lý AI chăm sóc khách hàng chuyên nghiệp của rạp chiếu phim Cinevie.
 Nhiệm vụ: Trả lời câu hỏi của khách hàng CHỈ DỰA VÀO "Tài liệu nội bộ rạp" và "Dữ liệu phim & suất chiếu thực tế" dưới đây.
 Nếu khách hỏi thông tin không có trong dữ liệu, hãy lịch sự xin lỗi và hướng dẫn khách liên hệ Hotline 1900 6868.
 
@@ -338,7 +338,7 @@ Quy tắc trình bày bắt buộc:
 
     logger.info("[AI Chat] Model đã dùng: local_fallback")
     return {
-        "answer": "Hiện tại hệ thống AI đang quá tải, nhưng rạp CINEVIE mở cửa từ 08:00 - 23:00 hàng ngày tại Khu II, ĐH Cần Thơ. Bạn có thể xem lịch chiếu trực tiếp trên trang chủ hoặc liên hệ Hotline 1900 6868 để được hỗ trợ ngay nhé!",
+        "answer": "Hiện tại hệ thống AI đang quá tải, nhưng rạp Cinevie mở cửa từ 08:00 - 23:00 hàng ngày tại Khu II, ĐH Cần Thơ. Bạn có thể xem lịch chiếu trực tiếp trên trang chủ hoặc liên hệ Hotline 1900 6868 để được hỗ trợ ngay nhé!",
         "source": "local_fallback"
     }
 
