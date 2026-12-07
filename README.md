@@ -53,7 +53,7 @@ Microservice trí tuệ nhân tạo phục vụ hệ thống rạp chiếu phim 
 
 ```bash
 # Bước 1: Clone repository (hoặc di chuyển vào thư mục dự án)
-cd cinevie-ai-microservice
+cd ai-python
 
 # Bước 2: Tạo và kích hoạt môi trường ảo (Virtual Environment)
 python -m venv venv
